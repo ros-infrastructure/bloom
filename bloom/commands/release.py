@@ -915,6 +915,36 @@ def push_with_force_prompt(push_args, target_label, pretend=False):
             error("Pushing {0} failed, exiting.".format(target_label), exit=True)
 
 
+def resolve_push_url(
+    release_repo_url=None,
+    override_release_repository_url=None,
+    override_release_repository_push_url=None,
+):
+    """Determine the remote push URL to set on ``origin``, or ``None``."""
+    if override_release_repository_push_url is not None:
+        return override_release_repository_push_url
+    if override_release_repository_url is not None:
+        return override_release_repository_url
+    return release_repo_url
+
+
+def should_persist_push_url(override_release_repository_push_url=None):
+    """Return whether the push URL override should be persisted in tracks.yaml."""
+    return override_release_repository_push_url is not None
+
+
+def set_remote_url(url, remote='origin'):
+    """Set the URL of git remote ``remote`` to ``url``."""
+    info(fmt("@{gf}@!==> @|") +
+         "Setting release repository remote url to '{0}'".format(url))
+    cmd = ['git', 'remote', 'set-url', remote, url]
+    info(fmt("@{bf}@!==> @|@!") + ' '.join(cmd))
+    try:
+        subprocess.check_call(cmd)
+    except subprocess.CalledProcessError:
+        error("Setting the remote url failed, exiting.", exit=True)
+
+
 def _perform_release(
     repository, track, distro, new_track, interactive, pretend, tracks_dict,
     override_release_repository_url, override_release_repository_push_url
@@ -926,39 +956,26 @@ def _perform_release(
     track_dict = update_track(track_dict)
     tracks_dict['tracks'][track] = track_dict
     # Set the release repositories' remote if given
-    release_repo_url = track_dict.get('release_repo_url', None)
-    if override_release_repository_push_url is not None:
-        if release_repo_url is not None and release_repo_url != override_release_repository_push_url:
-            warning("The 'Release Repository Push URL' is set in the track, "
-                    "but is being overridden because the --override-release-repository-push-url option was used.")
-        info(fmt("@{gf}@!==> @|") +
-             "Setting release repository remote url to '{0}'"
-             .format(override_release_repository_push_url))
-        cmd = 'git remote set-url origin ' + override_release_repository_push_url
-        info(fmt("@{bf}@!==> @|@!") + str(cmd))
-        try:
-            subprocess.check_call(cmd, shell=True)
-        except subprocess.CalledProcessError:
-            error("Setting the remote url failed, exiting.", exit=True)
+    track_repo_url = track_dict.get('release_repo_url', None)
+    push_url = resolve_push_url(
+        release_repo_url=track_repo_url,
+        override_release_repository_url=override_release_repository_url,
+        override_release_repository_push_url=override_release_repository_push_url,
+    )
+    if track_repo_url is not None and track_repo_url != push_url:
+        warning(
+            "The 'Release Repository Push URL' is set in the track, "
+            "but is not being used because one of "
+            "--override-release-repository-url or "
+            "--override-release-repository-push-url was used."
+        )
+    if push_url is not None:
+        set_remote_url(push_url)
+    if should_persist_push_url(override_release_repository_push_url):
         # Permanently override the push url before writing the track dict
         warning("The release repository push url is being set (permanently) to '{0}'"
                 .format(override_release_repository_push_url))
         tracks_dict['release_repo_url'] = override_release_repository_push_url
-    elif override_release_repository_url is not None:
-        if release_repo_url is not None:
-            warning("The 'Release Repository Push URL' is set in the track, "
-                    "but is being ignored because the --override-release-repository-url option was used.")
-    elif release_repo_url is not None:
-        # We only get here if the release_repo_url is set and neither override option was set
-        info(fmt("@{gf}@!==> @|") +
-             "Setting release repository remote url to '{0}'"
-             .format(release_repo_url))
-        cmd = 'git remote set-url origin ' + release_repo_url
-        info(fmt("@{bf}@!==> @|@!") + str(cmd))
-        try:
-            subprocess.check_call(cmd, shell=True)
-        except subprocess.CalledProcessError:
-            error("Setting the remote url failed, exiting.", exit=True)
     # Check for push permissions
     try:
         info(fmt(
