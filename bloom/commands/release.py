@@ -885,6 +885,36 @@ Versions of tools used:
     summary_file.write(msg)
 
 
+def build_push_command(push_args, pretend=False, force=False):
+    """Build a ``git push`` command argument list."""
+    cmd = ['git', 'push'] + list(push_args)
+    if pretend:
+        cmd.append('--dry-run')
+    if force:
+        cmd.append('--force')
+    return cmd
+
+
+def push_with_force_prompt(push_args, target_label, pretend=False):
+    """Push to the release remote, offering ``--force`` if rejected."""
+    cmd = build_push_command(push_args, pretend=pretend)
+    info(fmt("@{bf}@!==> @|@!" + ' '.join(cmd)))
+    try:
+        subprocess.check_call(cmd)
+    except subprocess.CalledProcessError:
+        base_cmd = 'git push ' + ' '.join(push_args)
+        error("Pushing {0} failed, would you like to add '--force' to '{1}'?"
+              .format(target_label, base_cmd))
+        if not maybe_continue():
+            error("Pushing {0} failed, exiting.".format(target_label), exit=True)
+        cmd = build_push_command(push_args, pretend=pretend, force=True)
+        info(fmt("@{bf}@!==> @|@!" + ' '.join(cmd)))
+        try:
+            subprocess.check_call(cmd)
+        except subprocess.CalledProcessError:
+            error("Pushing {0} failed, exiting.".format(target_label), exit=True)
+
+
 def _perform_release(
     repository, track, distro, new_track, interactive, pretend, tracks_dict,
     override_release_repository_url, override_release_repository_push_url
@@ -974,48 +1004,13 @@ def _perform_release(
         if not maybe_continue():
             error("User answered no to continue prompt, aborting.",
                   exit=True)
-    # Push changes to the repository
-    info(fmt("@{gf}@!==> @|") +
-         "Pushing changes to release repository for '{0}'"
-         .format(repository))
-    cmd = 'git push --all'
-    if pretend:
-        cmd += ' --dry-run'
-    info(fmt("@{bf}@!==> @|@!" + str(cmd)))
-    try:
-        subprocess.check_call(cmd, shell=True)
-    except subprocess.CalledProcessError:
-        error("Pushing changes failed, would you like to add '--force' to 'git push --all'?")
-        if not maybe_continue():
-            error("Pushing changes failed, exiting.", exit=True)
-        cmd += ' --force'
-        info(fmt("@{bf}@!==> @|@!" + str(cmd)))
-        try:
-            subprocess.check_call(cmd, shell=True)
-        except subprocess.CalledProcessError:
-            error("Pushing changes failed, exiting.", exit=True)
-    info(fmt(_success) + "Pushed changes successfully")
-    # Push tags to the repository
-    info(fmt("@{gf}@!==> @|") +
-         "Pushing tags to release repository for '{0}'"
-         .format(repository))
-    cmd = 'git push --tags'
-    if pretend:
-        cmd += ' --dry-run'
-    info(fmt("@{bf}@!==> @|@!" + str(cmd)))
-    try:
-        subprocess.check_call(cmd, shell=True)
-    except subprocess.CalledProcessError:
-        error("Pushing changes failed, would you like to add '--force' to 'git push --tags'?")
-        if not maybe_continue():
-            error("Pushing tags failed, exiting.", exit=True)
-        cmd += ' --force'
-        info(fmt("@{bf}@!==> @|@!" + str(cmd)))
-        try:
-            subprocess.check_call(cmd, shell=True)
-        except subprocess.CalledProcessError:
-            error("Pushing tags failed, exiting.", exit=True)
-    info(fmt(_success) + "Pushed tags successfully")
+    # Push changes and tags to the repository
+    for push_args, target_label in [(['--all'], 'changes'), (['--tags'], 'tags')]:
+        info(fmt("@{gf}@!==> @|") +
+             "Pushing {0} to release repository for '{1}'"
+             .format(target_label, repository))
+        push_with_force_prompt(push_args, target_label, pretend=pretend)
+        info(fmt(_success) + "Pushed {0} successfully".format(target_label))
 
 
 def check_for_patches_and_ignores(release_repo_path):
