@@ -108,6 +108,42 @@ def do_github_get_req(path, auth=None, site='api.github.com'):
     return do_github_post_req(path, None, auth, site)
 
 
+def _extract_http_error_detail(err):
+    """Extract a concise error message from an urllib HTTPError body, if present."""
+    try:
+        raw_body = err.read()
+    except Exception:
+        return ''
+    if not raw_body:
+        return ''
+    if not isinstance(raw_body, str):
+        raw_body = raw_body.decode('utf-8', 'replace')
+    raw_body = raw_body.strip()
+    if not raw_body:
+        return ''
+    try:
+        payload = json.loads(raw_body)
+    except ValueError:
+        return raw_body[:500]
+    if not isinstance(payload, dict):
+        return raw_body[:500]
+    parts = []
+    if payload.get('message'):
+        parts.append(str(payload['message']))
+    errors = payload.get('errors')
+    if isinstance(errors, list):
+        for item in errors:
+            if isinstance(item, dict):
+                detail = item.get('message') or ': '.join(
+                    str(item[key]) for key in ('resource', 'field', 'code') if key in item
+                )
+                if detail:
+                    parts.append(str(detail))
+            elif item:
+                parts.append(str(item))
+    return '; '.join(parts) if parts else raw_body[:500]
+
+
 def do_github_post_req(path, data=None, auth=None, site='api.github.com'):
     headers = get_bloom_headers(auth)
     url = urlunsplit(['https', site, path, '', ''])
@@ -122,12 +158,15 @@ def do_github_post_req(path, data=None, auth=None, site='api.github.com'):
     try:
         response = urlopen(request, timeout=120)
     except HTTPError as e:
+        detail = _extract_http_error_detail(e)
+        msg = '{err} ({url}) - {detail}'.format(err=e, url=url, detail=detail) if detail else '{err} ({url})'.format(
+            err=e, url=url)
         if e.code in [401]:
-            raise GitHubAuthException(str(e) + ' (%s)' % url)
+            raise GitHubAuthException(msg)
         else:
-            raise GithubException(str(e) + ' (%s)' % url)
+            raise GithubException(msg)
     except URLError as e:
-        raise GithubException(str(e) + ' (%s)' % url)
+        raise GithubException('{err} ({url})'.format(err=e, url=url))
 
     return response
 
@@ -145,12 +184,10 @@ def json_loads(resp):
 
 class GithubException(Exception):
     def __init__(self, msg, resp=None):
-        if resp:
-            msg = "{msg}: {resp.getcode()}".format(**locals())
-        else:
-            msg = "{msg}: {resp}".format(**locals())
+        if resp is not None:
+            msg = "{msg}: {code}".format(msg=msg, code=resp.getcode())
         super(GithubException, self).__init__(msg)
-        if resp:
+        if resp is not None:
             self.resp = resp
 
 
