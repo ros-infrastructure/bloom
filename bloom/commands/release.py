@@ -614,6 +614,46 @@ def get_changelog_summary(release_tag):
     return summary
 
 
+GITHUB_PR_BODY_MAX_LENGTH = 65536
+
+
+def truncate_pull_request_body(header, changelog_summary, max_length=GITHUB_PR_BODY_MAX_LENGTH):
+    """Fit PR header and changelog summary within GitHub's PR body character limit."""
+    full_body = header + changelog_summary
+    if len(full_body) <= max_length:
+        return full_body, False
+    if len(header) >= max_length:
+        return header[:max_length], True
+
+    notice = u"\n... (changelog truncated to fit GitHub's {0} character pull request body limit)\n".format(max_length)
+    if len(header) + len(notice) >= max_length:
+        return header + notice[:max_length - len(header)], True
+
+    closing_fence = u"\n```\n"
+    budget = max_length - len(header) - len(notice) - len(closing_fence)
+    if budget <= 0:
+        return header + notice, True
+
+    kept = changelog_summary[:budget]
+    last_newline = kept.rfind('\n')
+    if last_newline > 0:
+        kept = kept[:last_newline + 1]
+
+    fence_count = sum(1 for line in kept.splitlines() if line.strip().startswith('```'))
+    if fence_count % 2 == 1:
+        if kept.endswith('```\n'):
+            kept = kept[:-4]
+            stripped_lines = kept.rstrip().splitlines()
+            if stripped_lines and stripped_lines[-1].startswith('## '):
+                kept = '\n'.join(stripped_lines[:-1])
+                if kept:
+                    kept += '\n'
+        else:
+            kept = kept + (u"```\n" if kept.endswith('\n') else closing_fence)
+
+    return header + kept + notice, True
+
+
 def open_pull_request(track, repository, distro, interactive, override_release_repository_url):
     # Get the diff
     distribution_file = get_distribution_file(distro)
@@ -661,7 +701,11 @@ Increasing version of package(s) in repository `{repository}` to `{version}`:
         upstream_repo=track_dict['vcs_uri'],
         release_repo=updated_distribution_file.repositories[repository].release_repository.url,
     )
-    body += get_changelog_summary(generate_release_tag(distro))
+    changelog_summary = get_changelog_summary(generate_release_tag(distro))
+    body, was_truncated = truncate_pull_request_body(body, changelog_summary)
+    if was_truncated:
+        warning("Pull request body exceeded {0} characters; changelog summary was truncated."
+                .format(GITHUB_PR_BODY_MAX_LENGTH))
 
     if base_info['server'] == 'github.com':
         # Get the github interface
